@@ -1,0 +1,106 @@
+import argparse
+import cv2
+import matplotlib
+import numpy as np
+import torch
+from depth_anything_v2.dpt import DepthAnythingV2
+
+def create_distance_bar(height, cmap, grayscale):
+    bar = np.linspace(0, 255, height).astype(np.uint8)
+    bar = np.tile(bar, (80, 1))  # Increased width to 80 pixels for labels
+    bar = bar.T
+    if not grayscale:
+        bar = (cmap(bar)[:, :, :3] * 255)[:, :, ::-1].astype(np.uint8)
+    else:
+        bar = np.repeat(bar[..., np.newaxis], 3, axis=-1)
+    
+    # Add distance markers
+    distances = [10, 20, 50, 100, 200, 500, 1000]  # in cm
+    for dist in distances:
+        y_pos = int(height * (1 - np.log(dist) / np.log(1000))) + 10  # Offset to move the numbers down
+        cv2.putText(bar, f"{dist} cm", (5, y_pos), cv2.FONT_HERSHEY_SIMPLEX, 0.4, (0, 0, 0), 1, cv2.LINE_AA)  # Black text
+        cv2.line(bar, (0, y_pos), (80, y_pos), (0, 0, 0), 1)  # Black lines
+    
+    return bar
+
+def process_frame(frame, depth_anything, input_size, cmap, args):
+    # Resize frame for faster processing
+    original_size = frame.shape[:2]  # (height, width)
+    frame_resized = cv2.resize(frame, (input_size, input_size))  # Resize the frame for model input
+    
+    # Get depth from model
+    depth = depth_anything.infer_image(frame_resized, input_size)
+    depth = (depth - depth.min()) / (depth.max() - depth.min()) * 255.0
+    depth = depth.astype(np.uint8)
+    
+    if args.grayscale:
+        depth = np.repeat(depth[..., np.newaxis], 3, axis=-1)
+    else:
+        depth = (cmap(depth)[:, :, :3] * 255)[:, :, ::-1].astype(np.uint8)
+    
+    # Resize depth back to original frame size
+    depth_resized = cv2.resize(depth, (original_size[1], original_size[0]))  # Resize depth to match original size
+    
+    # Create and append distance bar
+    distance_bar = create_distance_bar(depth_resized.shape[0], cmap, args.grayscale)
+    depth_with_bar = np.hstack((depth_resized, distance_bar))
+    
+    return depth_with_bar
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description='Depth Anything V2 - Video')
+    
+    parser.add_argument('--video-path', type=str, required=True, help='Path to the video file')
+    parser.add_argument('--input-size', type=int, default=256, help='Size of the input image for depth processing')  # Reduced input size for faster processing
+    parser.add_argument('--encoder', type=str, default='vitl', choices=['vits', 'vitb', 'vitl', 'vitg'])
+    parser.add_argument('--pred-only', dest='pred_only', action='store_true', help='only display the prediction')
+    parser.add_argument('--grayscale', dest='grayscale', action='store_true', help='do not apply colorful palette')
+    
+    args = parser.parse_args()
+    
+    DEVICE = 'cuda' if torch.cuda.is_available() else 'mps' if torch.backends.mps.is_available() else 'cpu'
+    
+    model_configs = {
+        'vits': {'encoder': 'vits', 'features': 64, 'out_channels': [48, 96, 192, 384]},
+        'vitb': {'encoder': 'vitb', 'features': 128, 'out_channels': [96, 192, 384, 768]},
+        'vitl': {'encoder': 'vitl', 'features': 256, 'out_channels': [256, 512, 1024, 1024]},
+        'vitg': {'encoder': 'vitg', 'features': 384, 'out_channels': [1536, 1536, 1536, 1536]}
+    }
+    
+    depth_anything = DepthAnythingV2(**model_configs[args.encoder])
+    depth_anything.load_state_dict(torch.load(f'C:/Users/b12ou/Downloads/depthV2/Depth-Anything/checkpoints/depth_anything_v2_vits.pth', map_location='cpu'))
+    depth_anything = depth_anything.to(DEVICE).eval()
+    
+    cmap = matplotlib.colormaps.get_cmap('Spectral_r')
+    
+    # Open video file instead of webcam
+    cap = cv2.VideoCapture(args.video_path)
+    
+    # Set desired resolution for faster processing (e.g., 640x480)
+    target_width = 480
+    target_height = 240
+    
+    while True:
+        ret, frame = cap.read()
+        if not ret:
+            break  # End of video
+        
+        # Resize the frame to the target resolution
+        frame = cv2.resize(frame, (target_width, target_height))
+        
+        # Process frame to get depth map
+        depth_with_bar = process_frame(frame, depth_anything, args.input_size, cmap, args)
+        
+        # Concatenate original frame and depth map side by side
+        if args.pred_only:
+            display_frame = depth_with_bar
+        else:
+            display_frame = cv2.hconcat([frame, depth_with_bar])  # Show both original and depth
+        
+        cv2.imshow('Depth Estimation', display_frame)
+        
+        if cv2.waitKey(1) & 0xFF == ord('q'):
+            break
+    
+    cap.release()
+    cv2.destroyAllWindows()

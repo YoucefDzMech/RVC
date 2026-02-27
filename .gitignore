@@ -1,0 +1,11 @@
+# Ignore datasets, weights, and other folders
+NUsCENES_DATASET/
+OtherThanModel/
+Weights/
+
+# Ignore virtual environments inside those folders
+/DepthV2/DV2/
+/Ml-depth-pro/Mlpro/
+
+# (Optional) Ignore VS Code settings
+.vscode/
